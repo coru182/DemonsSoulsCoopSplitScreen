@@ -13,5 +13,6 @@ history_create = 0x91d090; shared_create = 0x91d370; upscaler_rest = 0xa53707; g
 game_upscale = 0xa52eb0; upscaler_context = 0xa528c0; buffer_ctor = 0x9093a0; buffer_make = 0x909460; g_Break = 0x2727d10; cam_finish = 0x191130; ball_cast = 0xdf050;
 g_Jobs = 0x2ee6550; relief_view = 0xa2b050; relief_constants = 0xa00a70; relief_cut = 0xa2b620; relief_ready = 0xa2bab0; job_wait = 0x8351b0; job_queue = 0xa04ed0;
 dmem_alloc = 0x1e75e10; dmem_release = 0x1e75e20; dmem_available = 0x1e744d0; dmem_size = 0x1e744c0; vm_query = 0x1e74540;
-SECTIONS { . = 0x1e78500; .text : { *(.text.entry) *(.text.entry2) *(.text.entry3) *(.text.entry4) *(.text.entry5) *(.text.entry6) *(.text.entry7) *(.text.entry8) *(.text.entry9) *(.text.entry10) *(.text.entry11) *(.text.entry12) *(.text.entry13) *(.text.entry14) *(.text .text.*) } .rodata : { *(.rodata .rodata.*) }
+game_base = 0; scene_collide = 0xa0e690; ours_rest = 0x3780c6; game_hit = 0x32c4e0; game_decide = 0x351020;
+SECTIONS { . = 0x1e78500; .text : { *(.text.entry) *(.text.entry2) *(.text.entry3) *(.text.entry4) *(.text.entry5) *(.text.entry6) *(.text.entry7) *(.text.entry8) *(.text.entry9) *(.text.entry10) *(.text.entry11) *(.text.entry12) *(.text.entry13) *(.text.entry14) *(.text.entry15) *(.text.entry16) *(.text.entry17) *(.text.entry18) *(.text.entry19) *(.text.entry20) *(.text .text.*) } .rodata : { *(.rodata .rodata.*) }
  /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.llvm_addrsig) } }

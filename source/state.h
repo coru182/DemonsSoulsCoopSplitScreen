@@ -54,6 +54,11 @@ struct state {
   uint64_t relief_job;                 /* the game's job for the first cut of this picture */
   uint32_t relief_off, relief_step, relief_first, relief_again;   /* pictures with the first cut, with the second */
   uint32_t relief_n[2], relief_async;               /* surfaces in each player's view */
+  /* places with enemies */
+  uint32_t scene_first, scene_skip;    /* collisions of particles with the scene: ordered for player 1's view, left out for player 2's */
+  uint32_t hits_taken, hits_given, hits_friend, hits_blocked;   /* blows by enemies on player 2, by player 2 on enemies, between the players (no damage), on enemies with none because the game said so */
+  uint32_t first_read, still, still_most, p2_step, p2_flags, p2_ctrl;   /* age at which the game first asked for player 2's pad; pictures with the stick pushed and no movement; the game's own state of the character */
+  uint32_t pad_before; float last_pos[4], k_still;
 };
 enum { K_ZERO, K_ONE, K_PI, K_TWOPI, K_YAWSPD, K_PITSPD, K_PITMIN, K_PITMAX, K_HEIGHT, K_FLOOR, K_TWO, K_HALF, K_PIT0, K_DIST0, K_EASE, K_NEAR };
 enum { R_WAIT=1, R_VIEW, R_CONSTANTS, R_CUT, R_DONE };

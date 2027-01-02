@@ -5,6 +5,11 @@
 #include <sys/user.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <machine/reg.h>
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,7 +21,7 @@
 #include <ps5/mdbg.h>
 #include "state.h"
 #include "blob_bin.h"
-#define VERSION "test 11"
+#define VERSION "test 12"
 
 typedef struct { char unused[45]; char message[3075]; } notify_req;
 int sceKernelSendNotificationRequest(int, notify_req *, size_t, int);
@@ -95,10 +100,16 @@ static struct patch P[] = {
   {0x191e22, 5, {0xe8,0x09,0xf3,0xff,0xff}, {0}, "walls for player 2's camera"},
   {0xa1760f, 5, {0xe8,0xbc,0xd8,0xfe,0xff}, {0}, "ground with relief, first cut"},
   {0xa0f24a, 5, {0xe8,0x61,0xc8,0x01,0x00}, {0}, "ground with relief, player 2's cut"},
+  {0xa0e3f5, 5, {0xe8,0x96,0x02,0x00,0x00}, {0}, "collisions with the scene, once per picture"},
+  {0xa15e61, 8, {0x48,0x83,0xb8,0xc8,0x00,0x00,0x00,0x00}, {0}, "their results, once per picture"},
+  {0x3780c0, 6, {0x8b,0x87,0x24,0x08,0x00,0x00}, {0}, "player 2 belongs to this console"},
+  {0x378d73, 5, {0xe9,0x68,0x37,0xfb,0xff}, {0}, "blows on player 2"},
+  {0x378dc9, 7, {0x41,0xff,0x90,0x90,0x03,0x00,0x00}, {0}, "blows on player 1"},
+  {0x32c5a5, 5, {0xe8,0x76,0x4a,0x02,0x00}, {0}, "blows by player 2"},
   {0x7a5c62, 5, {0xe8,0x09,0xde,0xe9,0xff}, {0}, "once per frame"},          /* last: turns the rest on */
 };
 #define NP (sizeof P / sizeof P[0])
-static void call_to(struct patch *p, uint32_t to) { int32_t d = (int32_t)(to - (p->rva + 5)); p->now[0] = p->orig[0] == 0xe9 || p->orig[0] == 0x48 ? 0xe9 : 0xe8;   /* 0x48: the first instruction of a function */ memcpy(p->now + 1, &d, 4); memset(p->now + 5, 0x90, p->n - 5); }
+static void call_to(struct patch *p, uint32_t to) { int32_t d = (int32_t)(to - (p->rva + 5)); p->now[0] = p->orig[0] == 0xe9 || (p->orig[0] == 0x48 && p->n == 7) || p->orig[0] == 0x8b ? 0xe9 : 0xe8;   /* 0x48 in 7 bytes, 0x8b: the first instruction of a function */ memcpy(p->now + 1, &d, 4); memset(p->now + 5, 0x90, p->n - 5); }
 /* -1 = every page is there with the right bytes; 0..NP+1 = that page is not there yet; 100+ = other bytes */
 static int probe(pid_t pid, uintptr_t base) {
   uint8_t b[9];
@@ -129,7 +140,7 @@ static int install(pid_t pid, uintptr_t base) {
    * page that was read-only), so the data must sit in a page that the game itself can write */
   int prot = kernel_get_vmem_protection(pid, pg, 0x4000);
   if (prot < 0 || (prot & 3) != 3) { LOG("data page: not writable by the game (%d)", prot); return -3; }
-  memset(&s, 0, sizeof s); s.magic = ST_MAGIC; s.slot = -1; s.dt = 1.0f / 60.0f; s.one = 1.0f; s.split_on = 1; s.cam_hit = s.cam_frac = s.cam_least = 1.0f;
+  memset(&s, 0, sizeof s); s.magic = ST_MAGIC; s.slot = -1; s.dt = 1.0f / 60.0f; s.one = 1.0f; s.split_on = 1; s.cam_hit = s.cam_frac = s.cam_least = 1.0f; s.k_still = 0.0001f;
   { static const float k[16] = {[K_ONE] = 1, [K_PI] = 3.14159265f, [K_TWOPI] = 6.2831853f, [K_YAWSPD] = 2.8f, [K_PITSPD] = 1.8f, [K_PITMIN] = -0.7f, [K_PITMAX] = 1.2f,
       [K_HEIGHT] = 1.5f, [K_FLOOR] = 0.3f, [K_TWO] = 2, [K_HALF] = 0.5f, [K_PIT0] = 0.22f, [K_DIST0] = 4, [K_EASE] = 0.12f, [K_NEAR] = 0.35f};
     memcpy(s.k, k, sizeof k); }
@@ -144,6 +155,32 @@ static int install(pid_t pid, uintptr_t base) {
   }
   LOG("installing: done, letting the game go on");
   return 1;
+}
+/* When the game stops for good: where is each of its threads? Same way as the SDK's own sample (samples/test_privileges) */
+static int sys_ptrace(int rq, pid_t pid, void *addr, int data) {
+  uint8_t all[16], caps[16]; memset(all, 0xff, sizeof all); pid_t me = getpid(); uint64_t id = kernel_get_ucred_authid(me);
+  if (!id || kernel_get_ucred_caps(me, caps) || kernel_set_ucred_authid(me, 0x4800000000010003l) || kernel_set_ucred_caps(me, all)) return -1;
+  int r = (int)__syscall(SYS_ptrace, rq, pid, addr, data), e = errno;
+  kernel_set_ucred_authid(me, id); kernel_set_ucred_caps(me, caps); errno = e; return r;
+}
+static void where_is_it(pid_t pid, uintptr_t base) {
+  static struct { int id; char name[24]; uint64_t rip, rsp; } T[256]; static int ids[256]; static uint64_t stack[768];
+  if (!g_dbg || !alive(pid)) return;
+  if (sys_ptrace(PT_ATTACH, pid, 0, 0)) { LOG("threads: cannot look (%d)", errno); return; }
+  int st, n = 0, k = 0; for (int i = 0; i < 200 && waitpid(pid, &st, WNOHANG) == 0; i++) usleep(10000);
+  n = sys_ptrace(PT_GETLWPLIST, pid, ids, 256);
+  for (int i = 0; i < n && k < 256; i++) { struct reg r; struct ptrace_lwpinfo li; memset(&li, 0, sizeof li); memset(&r, 0, sizeof r);
+    if (sys_ptrace(PT_GETREGS, ids[i], &r, 0)) continue;
+    sys_ptrace(PT_LWPINFO, ids[i], &li, sizeof li);
+    T[k].id = ids[i]; snprintf(T[k].name, sizeof T[k].name, "%.19s", li.pl_tdname); T[k].rip = r.r_rip; T[k].rsp = r.r_rsp; k++; }
+  int e = sys_ptrace(PT_DETACH, pid, (void *)1, 0);               /* let it go on before anything slow */
+  LOG("threads: %d of %d%s", k, n, e ? ", detach failed" : "");
+  for (int i = 0; i < k; i++) { char b[1024]; int m = 0, c = 0; uint64_t o = T[i].rip - base;
+    b[0] = 0; memset(stack, 0, sizeof stack);
+    for (int pg = 0; pg < 3; pg++) if (mdbg_copyout(pid, T[i].rsp + pg * 2048, (char *)stack + pg * 2048, 2048)) break;
+    for (size_t q = 0; q < 768 && c < 24; q++) { uint64_t a = stack[q] - base; if (a > 0x40000 && a < 0x1e7c000) { m += snprintf(b + m, sizeof b - m, " %llx", (unsigned long long)a); c++; } }
+    fprintf(g_log, "  %d %s: %s%llx <-%s\n", T[i].id, T[i].name, o < 0x1e7c000 ? "" : "outside ", (unsigned long long)(o < 0x1e7c000 ? o : T[i].rip), b); }
+  fflush(g_log); fsync(fileno(g_log));
 }
 static const char *stage_name(uint32_t s) {
   switch (s) { case S_PAD_ALLOC: case S_PAD_CTOR: case S_PAD_BIND: return "making the second game pad"; case S_PAD_DONE: return "second game pad ready";
@@ -166,6 +203,8 @@ static void view_info(const struct state *s) {
       s->own_history ? "own history" : "shared, history off");
 }
 static void view_status(const struct state *s) {
+  LOG("blows: taken by player 2 %u, given %u, between players %u (no damage); pad first read at age %u, pushed without moving %u pictures (most %u), character state %u flags %08x/%02x; scene collisions %u, left out %u", s->hits_taken, s->hits_given, s->hits_friend,
+      s->first_read, s->still, s->still_most, s->p2_step, s->p2_flags, s->p2_ctrl, s->scene_first, s->scene_skip);
   LOG("walls: %u tests, %u hits, free part %.2f (smallest %.2f), in use %.2f, ball %.3f, filter %#x, age %u", s->casts, s->cast_hits, s->cam_hit, s->cam_least, s->cam_frac, s->cam_radius, s->cast_filter, s->cast_age);
   LOG("relief: %u surfaces for player 1, %u for player 2, cut %u times, again %u times, step %u of %u, async %u%s", s->relief_n[0], s->relief_n[1], s->relief_first, s->relief_again, s->relief_step, R_DONE, s->relief_async, s->relief_off ? ", OFF" : "");
   static long t0; static uint32_t f0; long t = ms();                 /* pictures per second since the last line */
@@ -180,7 +219,7 @@ int main(void) {
   g_log = fopen("/data/des-coop/log.txt", "w"); if (!g_log) return 1;
   LOG("Demon's Souls player 2 " VERSION ", firmware %#x", kernel_get_fw_version());
   for (size_t i = 1; i < 3; i++) call_to(&P[i], BLOB_GETPAD);
-  call_to(&P[3], BLOB_VIEW); call_to(&P[4], BLOB_BLIT); call_to(&P[5], BLOB_LOD); call_to(&P[6], BLOB_SKIN); call_to(&P[7], BLOB_NEAR1); call_to(&P[8], BLOB_NEAR2); call_to(&P[9], BLOB_SR); call_to(&P[10], BLOB_USESR); call_to(&P[11], BLOB_BIAS); call_to(&P[12], BLOB_CAMERA); call_to(&P[13], BLOB_RJOB); call_to(&P[14], BLOB_RELIEF); call_to(&P[15], BLOB_STEP);
+  call_to(&P[3], BLOB_VIEW); call_to(&P[4], BLOB_BLIT); call_to(&P[5], BLOB_LOD); call_to(&P[6], BLOB_SKIN); call_to(&P[7], BLOB_NEAR1); call_to(&P[8], BLOB_NEAR2); call_to(&P[9], BLOB_SR); call_to(&P[10], BLOB_USESR); call_to(&P[11], BLOB_BIAS); call_to(&P[12], BLOB_CAMERA); call_to(&P[13], BLOB_RJOB); call_to(&P[14], BLOB_RELIEF); call_to(&P[15], BLOB_SCENE); call_to(&P[16], BLOB_RESULTS); call_to(&P[17], BLOB_OURS); call_to(&P[18], BLOB_HIT); call_to(&P[19], BLOB_HIT1); call_to(&P[20], BLOB_DECIDE); call_to(&P[21], BLOB_STEP);
   pid_t pid = find_game(); char msg[256];
   snprintf(msg, sizeof msg, "Demon's Souls player 2 (" VERSION ") started, firmware %x.%02x. %s", kernel_get_fw_version() >> 24, (kernel_get_fw_version() >> 16) & 0xff,
            pid > 0 ? "Load your character" : "Open the game and load your character");
@@ -235,6 +274,9 @@ int main(void) {
       s.proj[8], s.proj[9], s.proj[10], s.proj[11], s.proj[12], s.proj[13], s.proj[14], s.proj[15]); }
     if (s.p1 && !s.engine_pad2 && !asked && ms() - p1_since > 8000) { asked = 1; notify("No second controller: turn it on and sign in with another user or a guest"); }
     if (s.p2 ? ms() - last > 2000 : ms() - last > 30000) { last = ms(); status(&s); if (s.vframes) view_status(&s); }
+    { static uint32_t f; static long since; static int looks;           /* stopped with player 2 in: twice, to see what moves */
+      if (s.frames != f || !s.p2 || !s.vframes) { f = s.frames; since = ms(); looks = looks >= 2 ? 2 : 0; }
+      else if (looks < 2 && ms() - since > (looks ? 14000 : 10000)) { looks++; LOG("the game has not moved for %ld s", (ms() - since) / 1000); view_status(&s); where_is_it(pid, base); } }
     o = s; usleep(g_dbg ? 100000 : 250000);
   }
   LOG("game closed; last step %u: %s, error %u", o.stage, stage_name(o.stage), o.error); status(&o); view_info(&o); view_status(&o);
