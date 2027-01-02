@@ -155,7 +155,7 @@ F=lambda a,n=1:struct.unpack('<%df'%n,mu.mem_read(a,4*n)); fw=lambda a,*v:mu.mem
 src=open('state.h').read(); ks=re.search(r'enum \{ (K_ZERO.*?) \}',src)[1].replace(' ','').split(',')
 kv=dict(K_ONE=1,K_PI=math.pi,K_TWOPI=2*math.pi,K_YAWSPD=2.8,K_PITSPD=1.8,K_PITMIN=-.7,K_PITMAX=1.2,K_HEIGHT=1.5,K_FLOOR=.3,K_TWO=2,K_HALF=.5,K_PIT0=.22,K_DIST0=4,K_EASE=.12,K_NEAR=.35)
 import subprocess,os,tempfile
-fields='runs dm_free run_best run_at sr1 sr2 sr_error sr_step sr_uses split_on full_width hctx hsr half_step half_error half_taa half_w half_need half_sr_error cam_hit cam_frac cam_least casts cast_hits cast_age vstage verror vframes blits own_history ctx1 ctx2 cam_ready ar_need cam_yaw cam_pitch match det cam_pos k lod_cam relief_job relief_off relief_n relief_step'.split()
+fields='runs dm_free run_best run_at sr1 sr2 sr_error sr_step sr_uses split_on full_width hctx hsr half_step half_error half_taa half_w half_need half_sr_error cam_hit cam_frac cam_least casts cast_hits cast_age vstage verror vframes blits own_history ctx1 ctx2 cam_ready ar_need cam_yaw cam_pitch match det cam_pos k lod_cam relief_job relief_off relief_n relief_step scene_skip hits_taken hits_given hits_friend first_read still'.split()
 td=tempfile.mkdtemp(); open(td+'/o.c','w').write('#include <stddef.h>\n#include <stdio.h>\n#include "%s/state.h"\nint main(){%s}'%(os.getcwd(),''.join('printf("%%zu ",offsetof(struct state,%s));'%f for f in fields)))
 subprocess.check_call(['gcc',td+'/o.c','-o',td+'/o']); O=dict(zip(fields,map(int,subprocess.check_output([td+'/o']).split())))
 V=lambda f:ST+O[f]
@@ -311,6 +311,43 @@ t('   everything else put back',a_[0]==b_[0] and f0(a_[1])==f0(b_[1]) and Q(rt+0
 mu.mem_write(se+0x968,b'\0'); t('relief off in the game: nothing',relief(v2)[0]==['ready']); mu.mem_write(se+0x968,b'\1')
 q(ls+0x770,0x5000); t('no relief in view: nothing',relief(v2)[0]==['ready']); q(ls+0x770,0x5010)
 d(V('relief_off'),1); t('switched off: as before',relief(v2)[0]==['ready']); d(V('relief_off'),0); t('a job already waited for is not waited for again',relief(v2)[0]==['view','constants','cut','ready'])
+# scene collisions once per picture; player 2 counts as a character of this console; blows
+def put(name,site,orig,op=b'\xe8'):
+    o_=bytes.fromhex(orig); assert mu.mem_read(BASE+site,len(o_))==o_; to=int(re.search('BLOB_'+name+r' (0x[0-9a-f]+)',h)[1],16); mu.mem_write(BASE+site,op+struct.pack('<i',to-site-5)+b'\x90'*(len(o_)-5))
+put('SCENE',0xa0e3f5,'e896020000'); put('RESULTS',0xa15e61,'4883b8c800000000'); put('OURS',0x3780c0,'8b8724080000',b'\xe9'); put('HIT',0x378d73,'e96837fbff',b'\xe9'); put('HIT1',0x378dc9,'41ff9090030000'); put('DECIDE',0x32c5a5,'e8764a0200')
+sg=[]; stub(0xa0e690,'scene',lambda a_,b_,*r_:(sg.append((a_,b_)),0)[1]); scn=al(0x200); q(rt+0x18,scn); q(rt+0x68,se)
+def scene(x_): sg.clear(); q(rt+0x20,x_); at(0xa0e3f5,RDI=7,RSI=rt); return sg[:]
+t('scene collisions: for player 1 and menus as in the game, left out for player 2',scene(v)==[(7,rt)]==scene(ui) and scene(v2)==[] and D(V('scene_skip'))==1)
+ALL=[globals()['UC_X86_REG_'+g] for g in 'RAX RCX RDX RSI RDI R8 R9 R10 R11 RBP R12 R13 R14 R15'.split()]
+def results(x_,lst_):
+    """runs the patched compare and the jump after it: does the job get ordered?"""
+    q(rt+0x20,x_); q(scn+0xc8,lst_); mu.reg_write(UC_X86_REG_RSP,SP); mu.reg_write(UC_X86_REG_RBX,rt)
+    for i,g in enumerate(ALL): mu.reg_write(g,0x7000+i)
+    mu.reg_write(UC_X86_REG_RAX,scn); mu.emu_start(BASE+0xa15e61,BASE+0xa15e69,count=300)
+    assert mu.reg_read(UC_X86_REG_RSP)==SP and [mu.reg_read(g) for g in ALL]==[scn]+[0x7000+i for i in range(1,len(ALL))]; return not mu.reg_read(UC_X86_REG_EFLAGS)&0x40
+t('their results: the same, with every register kept',results(v,5) and results(ui,5) and not results(v,0) and not results(v2,5) and not results(v2,0))
+PL2=Q(ST+24); pvt=al(0x600); e1=al(0xb90); hit=[]; GO=K+0x1000
+for i,g in enumerate((0x110,0x120,0x128,0x118,0x390)): q(pvt+g,BASE+(0x37e2d0,0x32adb0,0x3780c0,0x32ad60,0)[i])
+q(pvt+0x390,BASE+0x32cf20); stub(0x32cf20,'blow',lambda a_,b_,c_,d_,*r_:(hit.append((a_,b_,c_,d_&0xff)),0)[1])
+keep=[(c_,Q(c_)) for c_ in (p1,PL2)]; q(p1,pvt); q(PL2,pvt); q(e1,pvt); n3=al(0xb90); q(n3,pvt); d(PL2+0x824,2); d(p1+0x824,0); d(n3+0x824,0x989683); d(e1+0x824,3)
+def call(rva,*a_):
+    q(SP-8,K+0x40); mu.reg_write(UC_X86_REG_RSP,SP-8)
+    for g,x_ in zip((UC_X86_REG_RDI,UC_X86_REG_RSI,UC_X86_REG_RDX,UC_X86_REG_RCX),a_): mu.reg_write(g,x_)
+    mu.emu_start(BASE+rva,K+0x40,count=20000); assert mu.reg_read(UC_X86_REG_RSP)==SP; return mu.reg_read(UC_X86_REG_RAX)&0xff
+t('online player? no for both players and the game\'s own characters, yes for a real one',[call(0x32ad60,x_) for x_ in (p1,PL2,n3,e1)]==[0,0,0,1])
+t('the other places still get the game\'s answer',[call(0x3780c0,x_) for x_ in (p1,PL2,n3)]==[0,0,1])
+# the game's own code for a blow on a player (0x378ca0), with an enemy, each other, and something with no owner
+en=al(0xb90); evt=al(0x600); q(en,evt); no0=K+0x80; mu.mem_write(no0,b'\x31\xc0\xc3'); mi=al(0x80); mvt=al(0x200); q(mi,mvt); q(mvt+0xb8,no0)
+for g in (0x110,0x118,0x120,0x128): q(evt+g,no0)
+q(evt+0x390,BASE+0x32cf20); stub(0x326a00,'manip',lambda c_,*r_:mi); blow=al(0x200); stub(0x350bb0,'net',lambda *r_:0); stub(0x6469d0,'busy',lambda *r_:0); stub(0x6469e0,'alone',lambda *r_:1); dec=[0]; stub(0x351020,'decide',lambda *r_:dec[0])
+gd_=al(16); q(BASE+0x26d22c0,gd_)
+def struck(who,by): hit.clear(); call(0x378ca0 if who!=en else 0x32c4e0,who,by,blow); return [(x_[0],x_[1],x_[3]) for x_ in hit]
+t('an enemy hits player 2: with damage; a trap too',struck(PL2,en)==[(PL2,en,0)] and struck(PL2,0)==[(PL2,0,0)] and D(V('hits_taken'))==2)
+t('an enemy hits player 1: as in the game',struck(p1,en)==[(p1,en,0)])
+t('the players do not hurt each other',struck(PL2,p1)==[(PL2,p1,1)] and struck(p1,PL2)==[(p1,PL2,1)] and D(V('hits_friend'))==2)
+t('player 2 hits an enemy: with damage; player 1 as before; others still ask the game',struck(en,PL2)==[(en,PL2,0)] and struck(en,p1)==[(en,p1,0)] and struck(en,n3)==[(en,n3,1)] and D(V('hits_given'))==1)
+mu.mem_write(blow+0x158,b'\1'); t('a blow marked as without damage stays so',struck(PL2,en)==[(PL2,en,1)]); mu.mem_write(blow+0x158,b'\0')
+for c_,x_ in keep: q(c_,x_)
 obj=al(0x200); fw(obj+0x138,10,20,30); fw(cam2+0xb8,13,24,30); GR=[UC_X86_REG_RAX,UC_X86_REG_RCX,UC_X86_REG_RDX,UC_X86_REG_RBX,UC_X86_REG_RSI,UC_X86_REG_RDI,UC_X86_REG_R12,UC_X86_REG_R13,UC_X86_REG_R15]+[globals()['UC_X86_REG_R%d'%i] for i in (8,9,10,11)]
 XR=[globals()['UC_X86_REG_XMM%d'%i] for i in range(16)]; lo=lambda r_:struct.unpack('<f',struct.pack('<I',mu.reg_read(r_)&0xffffffff))[0]
 def nearer(site,n_,src,d2,cam,add):

@@ -70,6 +70,12 @@ int vm_query(u64 at, int flags, void *info, u64 size);
 #define B(a) (*(volatile u8 *)(a))
 #define VT(o,off) (*(u64 *)(*(u64 *)(o) + (off)))
 #define S ST
+#define STR_(x) #x
+#define STR(x) STR_(x)
+#define GIVEN_ 768
+#define FRIEND_ 772
+#define GIVEN STR(GIVEN_)
+#define FRIEND STR(FRIEND_)
 
 /* entry from the patched call in the game step: rdi = session manager, rbx = the step object */
 __attribute__((naked, section(".text.entry"))) void hook_step(void) {
@@ -135,6 +141,40 @@ __attribute__((naked, section(".text.entry13"))) void hook_relief_job(void) {
 __attribute__((naked, section(".text.entry14"))) void hook_relief(void) {
   __asm__("push %rdi\n push %rsi\n sub $8,%rsp\n call relief_again\n add $8,%rsp\n pop %rsi\n pop %rdi\n jmp relief_ready\n");
 }
+/* The collisions of particles with the scene (GpuCollision) are worked out on the graphics chip once per view, but the lists and the
+ * "ready" mark belong to the scene. Player 2's view cleared the mark while a job of player 1's view could still be waiting for it, and
+ * the work that sets it again waits for that same job: the game stopped for good (test 11, first place with enemies). So it is
+ * done once, for player 1's view. First hook: the order to the graphics chip, rsi = render context. Second: the job that reads
+ * the results; it replaces "cmpq $0, 0xc8(%rax)", rbx = render context, and keeps every register */
+__attribute__((naked, section(".text.entry15"))) void hook_scene(void) {
+  __asm__("push %rdi\n push %rsi\n push %rdx\n mov %rsi,%rdi\n call scene_view\n pop %rdx\n pop %rsi\n pop %rdi\n test %eax,%eax\n jne 1f\n jmp scene_collide\n1: ret\n");
+}
+__attribute__((naked, section(".text.entry16"))) void hook_results(void) {
+  __asm__("push %rax\n push %rcx\n push %rdx\n push %rsi\n push %rdi\n push %r8\n push %r9\n push %r10\n push %r11\n push %rbp\n mov %rsp,%rbp\n and $-16,%rsp\n"
+          " mov %rbx,%rdi\n call second_view\n mov %rbp,%rsp\n mov %eax,%edi\n mov 72(%rsp),%rax\n cmpq $0,0xc8(%rax)\n je 1f\n xor $1,%edi\n1:"
+          " pop %rbp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdi\n pop %rsi\n pop %rdx\n pop %rcx\n pop %rax\n ret\n");
+}
+/* Player 2 was made as an online player, and the game leaves the health and the blows of those to the other console.
+ * vt+0x128, "a character of this console with a player's body?", is asked by vt+0x118 ("online player?") and in the
+ * damage code: yes for player 2 in those places only, everything else as before. rdi = character */
+__attribute__((naked, section(".text.entry17"))) void hook_ours(void) {
+  __asm__("mov ST+24(%rip),%rax\n test %rax,%rax\n je 1f\n cmp %rax,%rdi\n jne 1f\n lea game_base(%rip),%rax\n sub (%rsp),%rax\n neg %rax\n"
+          " cmp $0x32ad92,%rax\n je 2f\n cmp $0x378cf8,%rax\n je 2f\n cmp $0x378d44,%rax\n je 2f\n xor %eax,%eax\n ret\n2: mov $1,%eax\n ret\n"
+          "1: mov 0x824(%rdi),%eax\n jmp ours_rest\n");
+}
+/* a blow on a character of this console: rdi = who is hit, rsi = by whom (or 0), rdx = the blow */
+__attribute__((naked, section(".text.entry18"))) void hook_hit(void) {
+  __asm__("push %rdi\n push %rsi\n push %rdx\n call hit_player2\n pop %rdx\n pop %rsi\n pop %rdi\n test %eax,%eax\n js 1f\n mov %eax,%ecx\n mov (%rdi),%rax\n jmp *0x390(%rax)\n1: jmp game_hit\n");
+}
+/* the same for player 1, r8 = its table, ecx = 1 for a blow without damage: player 2's do none */
+__attribute__((naked, section(".text.entry19"))) void hook_hit1(void) {
+  __asm__("test %rsi,%rsi\n je 1f\n cmp ST+24(%rip),%rsi\n jne 1f\n mov $1,%ecx\n lock incl ST+" FRIEND "(%rip)\n1: jmp *0x390(%r8)\n");
+}
+/* "does this console decide about that enemy?", r15 = who hits it: yes for player 2 */
+__attribute__((naked, section(".text.entry20"))) void hook_decide(void) {
+  __asm__("test %r15,%r15\n je 1f\n cmp ST+24(%rip),%r15\n jne 1f\n lock incl ST+" GIVEN "(%rip)\n mov $1,%eax\n ret\n1: jmp game_decide\n");
+}
+_Static_assert(__builtin_offsetof(struct state, p2) == 24 && __builtin_offsetof(struct state, hits_given) == GIVEN_ && __builtin_offsetof(struct state, hits_friend) == GIVEN_ + 4, "offsets used by the hooks above");
 _Static_assert(__builtin_offsetof(struct state, lod_cam) == 512, "offset used by NEARER");
 _Static_assert(__builtin_offsetof(struct state, manip) == 32 && __builtin_offsetof(struct state, pad) == 40 &&
                __builtin_offsetof(struct state, pad_calls) == 84, "offsets used by hook_getpad");
@@ -330,6 +370,13 @@ __attribute__((used)) void half_viewport(u64 g, u64 v) {
 __attribute__((used)) int second_view(u64 rc) {
   u64 v = Q(rc + 0x20); return S.magic == ST_MAGIC && v && is_right(Q(v + 0x30));
 }
+__attribute__((used)) int scene_view(u64 rc) { int two = second_view(rc); if (two) S.scene_skip++; else S.scene_first++; return two; }
+/* -1 = as in the game, 0 = with damage, 1 = without */
+__attribute__((used)) int hit_player2(u64 who, u64 by, u64 blow) {
+  if (S.magic != ST_MAGIC || who != S.p2 || B(blow + 0x158)) return -1;
+  if (by && by == S.p1) { S.hits_friend++; return 1; }
+  S.hits_taken++; return 0;
+}
 __attribute__((used)) u64 pick_upscaler(u64 sr, u64 rc) {
   if (S.magic != ST_MAGIC) return sr;
   u64 v = Q(rc + 0x20), c = v ? Q(v + 0x30) : 0; int two = is_right(c); S.sr_uses[two]++;
@@ -446,7 +493,7 @@ static void spawn(u64 man, u64 p1, u64 step) {
   ((void (*)(u64, u64, u64, u64))VT(c, 0x68))(c, world_arg(), Q(map + 0xe8), Q(map + 0xf0));
   p1_position(p1, pos); stats(p1, c);
   S.stage = S_PLACE_POS; chr_place(c, pos, rot);
-  S.fix_left = 300; S.age = 0; S.spawns++; S.error = 0; S.stage = S_SPAWNED;
+  S.fix_left = 300; S.age = 0; S.first_read = S.still = S.still_most = 0; S.pad_before = S.pad_calls; S.spawns++; S.error = 0; S.stage = S_SPAWNED;
 }
 
 __attribute__((used)) void frame(u64 step) {
@@ -466,6 +513,11 @@ __attribute__((used)) void frame(u64 step) {
   if (p1) { S.p1_hp = D(p1 + 0x710); p1_position(p1, S.p1_pos); }
   if (S.p2) {
     S.age++; S.p2_hp = D(S.p2 + 0x710); S.p2_maxhp = D(S.p2 + 0x718); p1_position(S.p2, S.p2_pos);
+    if (S.pad_calls != S.pad_before && !S.first_read) S.first_read = S.age;
+    S.p2_step = D(S.p2 + 0xc); S.p2_flags = D(S.p2 + 0x57e); S.p2_ctrl = B(Q(S.p2 + 0x38) + 0xf0);
+    { float x = S.p2_pos[0] - S.last_pos[0], z = S.p2_pos[2] - S.last_pos[2], a = S.sticks[2], c = S.sticks[3];      /* pushed and not moving */
+      if (a * a + c * c > K(K_HALF) * K(K_HALF) && x * x + z * z < *(volatile float *)&S.k_still) { if (++S.still > S.still_most) S.still_most = S.still; } else S.still = 0;
+      for (int i = 0; i < 3; i++) S.last_pos[i] = S.p2_pos[i]; }
     if (S.fix_left > 0) { S.fix_left--; if (S.p2_hp <= 0 && p1 && S.p1_hp > 0) stats(p1, S.p2); }
   }
   if (!(hit & 0x100000) || !p1 || S.p1_hp <= 0) return;                    /* touchpad press on controller 2 */

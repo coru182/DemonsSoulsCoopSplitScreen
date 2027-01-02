@@ -3,15 +3,17 @@
 A mod for the PS5 remake of Demon's Souls that adds a second player on the same console, with the screen split in two. It is a
 payload: it changes the running game's memory and never its files. Closing the game removes it.
 
-**Work in progress.** The latest source is test 11.
+**Work in progress.** The latest source is test 12.
 
 | | State |
 |---|---|
 | Second character, moved with controller 2 | works on the console |
 | Split screen, each player with their own camera | works on the console, 60 fps in the Nexus |
 | Player 2's camera stays in front of walls | works on the console |
-| Ground with relief complete for player 2 | new in test 11, only tried in an emulator so far |
-| HUD and name tags for each half, lock-on, player 2's damage, boss fog, deaths, area changes, saves | not done |
+| Ground with relief complete for player 2 | works on the console |
+| Places with enemies | test 11 froze there; fix in test 12, only tried in an emulator so far |
+| Player 2 deals and takes damage | new in test 12, only tried in an emulator so far |
+| HUD and name tags for each half, lock-on, boss fog, deaths, area changes, saves | not done |
 
 ## What you need
 
@@ -69,6 +71,13 @@ Some work is done once per picture, for player 1's camera only, and has to be co
 - **Detail and skinning** of objects: measured from the nearer of the two cameras, and done once.
 - **Surfaces with relief** (ground, rocks, walls): the game cuts them into small triangles on the graphics chip and drops what player 1
   does not see, which left holes in the ground for player 2. They are cut again with player 2's camera before their half is drawn.
+- **Collisions of particles with the scene**: done once per view but with lists and a "ready" mark that belong to the scene. With two views
+  one job could wait for work that was waiting for it, and the game stopped. Now they are done once per picture.
+
+The game leaves the health of online players, and the damage they do, to their own console. Player 2 has none, so the routine answers
+"this console" for player 2 where the game asks. The two players do not hurt each other.
+
+If the game stops with player 2 in, the payload writes where each of its threads was to the log.
 
 ## License
 
